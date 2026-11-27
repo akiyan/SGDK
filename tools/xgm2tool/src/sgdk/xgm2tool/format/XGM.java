@@ -120,6 +120,17 @@ public class XGM
         updateTimes();
         updateOffsets();
 
+        // An XGM written by another tool keeps its loop point only as the address in the final loop
+        // command: the loop start marker, which the writer and the duration need, is made when reading a
+        // VGM and never when reading an XGM, so the loop was lost on the way to the compiled XGC.
+        if (!packed)
+        {
+            restoreLoopStarts();
+            // the marker takes the offset and the time of the command it sits before
+            updateTimes();
+            updateOffsets();
+        }
+
         // GD3 tags ?
         if (gd3 != null)
         {
@@ -501,6 +512,56 @@ public class XGM
         final XGMPSGCommand loopCom = PSGcommands.get(PSGcommands.size() - 1);
         // set loop address
         loopCom.setLoopAddr(addr);
+    }
+
+    /**
+     * Mark the command each loop command points at, where no loop start marker is there yet.
+     *
+     * Reading a VGM puts a loop start marker in the command list, and everything that follows (the XGC
+     * writer, the duration, the XD3 tags) reads the loop from it. An XGM file has the loop as an address
+     * in its last command instead, so a file written elsewhere (mml2vgm, for instance) came in without a
+     * marker and left as a song that plays once.
+     */
+    private void restoreLoopStarts()
+    {
+        final XGMFMCommand fmLoop = getFMLoopCommand();
+
+        if ((fmLoop != null) && (getFMLoopStartCommand() == null))
+        {
+            final int address = fmLoop.getLoopAddr();
+
+            // -1 (0xFFFFFF) means no loop
+            if ((address >= 0) && (address < 0xFFFFFF))
+            {
+                for (int i = 0; i < FMcommands.size(); i++)
+                {
+                    if (FMcommands.get(i).getOriginOffset() == address)
+                    {
+                        FMcommands.add(i, new XGMFMCommand.LoopStartCommand());
+                        break;
+                    }
+                }
+            }
+        }
+
+        final XGMPSGCommand psgLoop = getPSGLoopCommand();
+
+        if ((psgLoop != null) && (getPSGLoopStartCommand() == null))
+        {
+            final int address = psgLoop.getLoopAddr();
+
+            if ((address >= 0) && (address < 0xFFFFFF))
+            {
+                for (int i = 0; i < PSGcommands.size(); i++)
+                {
+                    if (PSGcommands.get(i).getOriginOffset() == address)
+                    {
+                        PSGcommands.add(i, new XGMPSGCommand.LoopStartCommand());
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     private void updateLoopOffsets()
