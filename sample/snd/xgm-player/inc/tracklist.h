@@ -4,8 +4,15 @@
 
 #define MAX_MUSIC           100
 
-//extern const u16 NUM_MUSIC;
-extern const u8* const xgm_musics[MAX_MUSIC];
+typedef struct
+{
+    const u8* data;
+    const char* fallbackTitle;
+    u16 driver;
+} MusicTrack;
+
+extern const MusicTrack musicTracks[];
+extern const u16 numMusic;
 
 
 #endif // TRACKLIST_H

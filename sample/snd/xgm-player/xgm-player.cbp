@@ -47,6 +47,7 @@
 			<Option target="release" />
 		</Unit>
 		<Unit filename="inc/xgm_tool.h" />
+		<Unit filename="inc/xgm2_tool.h" />
 		<Unit filename="inc/ym_state.h">
 			<Option target="release" />
 		</Unit>
@@ -82,6 +83,9 @@
 			<Option compilerVar="CC" />
 		</Unit>
 		<Unit filename="src/xgm_tool.c">
+			<Option compilerVar="CC" />
+		</Unit>
+		<Unit filename="src/xgm2_tool.c">
 			<Option compilerVar="CC" />
 		</Unit>
 		<Unit filename="src/ym_state.c">

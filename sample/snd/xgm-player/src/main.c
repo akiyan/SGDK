@@ -2,6 +2,7 @@
 
 #include "tracklist.h"
 #include "xgm_tool.h"
+#include "xgm2_tool.h"
 #include "ym_state.h"
 #include "psg_state.h"
 #include "xd3.h"
@@ -66,6 +67,10 @@ const u16 gfx_palette[16] =
 
 static void startPlay();
 static void stopPlay();
+static void updatePlayback();
+static u16 getTrackRate(const MusicTrack* track);
+static void applyTempo();
+static void adjustTempo(s16 delta);
 
 static XD3* getTrackInfo(u16 trackIndex);
 static void buildShuffledList();
@@ -89,6 +94,7 @@ static void drawZ80Load();
 static void drawYMState();
 static u8* drawPCM(u8* dst, u16 addr);
 static void drawPCMState();
+static void drawXGM2PCMState();
 static void drawPSGState();
 
 static void drawHorizontalBarYM(u16 x, u16 y, u16 color);
@@ -103,16 +109,10 @@ static void updateBGScroll();
 static void updateListScroll();
 
 static void doJoyActions();
-static void joyEvent(u16 joy, u16 changed, u16 state);
+static void joyEvent(u16 changed, u16 state);
 static void vint();
 static void hint();
 
-
-// get access to XGM driver timer
-extern s16 xgmTempoCnt;
-
-// make it in a volatile variable so compiler won't optimize to constant in code
-vu16 numMusic = 14;
 
 // track infos cache
 static XD3 trackInfos[MAX_MUSIC];
@@ -135,7 +135,8 @@ static u16 shuffle;
 static u16 bgEnabled;
 static u16 hidePlaylist;
 static u16 tempo;
-static u16 tempoDef;
+static u16 trackRate;
+static bool customTempo;
 vs16 frameToParse;
 static vs16 frameToUpdate;
 static u8* xgmData;
@@ -260,14 +261,12 @@ int main()
     progressBarLevel = 0;
     needProgressUpload = FALSE;
 
-    // force to load XGM driver
-    XGM_setLoopNumber(loop);
-    // get default tempo
-    tempo = XGM_getMusicTempo();
-    if (IS_PAL_SYSTEM) tempoDef = 50;
-    else tempoDef = 60;
-    // enable delay to avoid DMA contention when PSG is used in music
-    XGM_setForceDelayDMA(TRUE);
+    trackRate = getTrackRate(&musicTracks[0]);
+    tempo = trackRate;
+    customTempo = FALSE;
+    Z80_loadDriver(musicTracks[0].driver, TRUE);
+    Z80_setForceDelayDMA(musicTracks[0].driver == Z80_DRIVER_XGM);
+    applyTempo();
 
     // init some GFX var
     tileIndexProgressBar = TILE_USER_INDEX + bg.tileset->numTile + music_logo.tileset->numTile;
@@ -344,34 +343,11 @@ int main()
     // palette fading
     PAL_fadeAll(palette_black, palette, 30, FALSE);
 
-    JOY_setEventHandler(joyEvent);
-
     while(1)
     {
         while (frameToParse > 0)
         {
-            SYS_disableInts();
-
-            u8* xgm = xgmData;
-
-            // need to init xgm data ?
-            if (xgm == NULL)
-            {
-                // get XGM music address
-                xgm = (u8*) xgm_musics[shuffledIndexes[trackPlayed]];
-                // add music block offset
-                xgm += XGM_getMusicDataOffset(xgm);
-                // save it to xgmData
-                xgmData = xgm;
-
-                xgmOffset = 0;
-                YM_init(&ym);
-                PSGState_init(&psg);
-            }
-
-            SYS_enableInts();
-
-            s32 offset = XGM_parseFrame(xgm + xgmOffset, &ym, &psg);
+            s32 offset = XGM_parseFrame(xgmData + xgmOffset, &ym, &psg);
 
             // loop point
             if (offset < 0)
@@ -413,6 +389,9 @@ int main()
 //        SYS_enableInts();
         VDP_waitVSync();
 //        VDP_setBackgroundColor(0);
+
+        // Keep driver I/O and track switches out of the interrupt callback.
+        updatePlayback();
 
         // refresh shuffle list (should be before REFRESH_TRACKLIST)
         if (refresh & REFRESH_SHUFFLE)
@@ -460,6 +439,8 @@ int main()
         // better to do that after VSync as it draws text (can take up to 30 lines !)
         drawPlayingStates();
         // do that last
+        u16 state = JOY_readJoypad(JOY_1);
+        if (state != joyState) joyEvent(joyState ^ state, state);
         doJoyActions();
         // need to start music
         if (wantStartPlay) startPlay();
@@ -471,43 +452,151 @@ int main()
 
 static void startPlay()
 {
-    trackInfo = getTrackInfo(shuffledIndexes[trackPlayed]);
+    const u16 index = shuffledIndexes[trackPlayed];
+    const MusicTrack* track = &musicTracks[index];
+    const s8 loopCount = (loop == MAX_LOOP) ? -1 : loop;
+
+    trackInfo = getTrackInfo(index);
     // move to played track
     trackIndexList = trackPlayedRawIndex;
     elapsed = 0;
     paused = FALSE;
     playStateCnt = 0;
     playIdleCnt = 0;
-    if (loop == MAX_LOOP) total = XD3_getDuration(trackInfo, -1);
-    else total = XD3_getDuration(trackInfo, loop);
-    xgmData = NULL;
-    // start music
-    XGM_startPlay(xgm_musics[shuffledIndexes[trackPlayed]]);
-    refresh |= REFRESH_TRACKLIST | REFRESH_TRACKINFO | REFRESH_CONTROL;
+    total = XD3_getDuration(trackInfo, loopCount);
+    clearProgressBar();
+    frameToParse = 0;
+    frameToUpdate = 0;
+
+    Z80_loadDriver(track->driver, TRUE);
+    // Legacy XGM needs a DMA delay for some songs that use PSG.
+    Z80_setForceDelayDMA(track->driver == Z80_DRIVER_XGM);
+    if (track->driver == Z80_DRIVER_XGM2)
+    {
+        // Only legacy XGM has a visualizer that parses the music stream.
+        xgmData = NULL;
+        memset(ymTileBuffer, 0, sizeof(ymTileBuffer));
+        memset(psgTileBuffer, 0, sizeof(psgTileBuffer));
+        for (u16 i = 0; i < 6; i++) SPR_setVisibility(YMPanSprites[i], HIDDEN);
+
+        XGM2_setLoopNumber(loopCount);
+        XGM2_play(track->data);
+    }
+    else
+    {
+        xgmData = (u8*) track->data + XGM_getMusicDataOffset(track->data);
+        xgmOffset = 0;
+        YM_init(&ym);
+        PSGState_init(&psg);
+
+        XGM_setLoopNumber(loopCount);
+        XGM_startPlay(track->data);
+    }
+
+    trackRate = getTrackRate(track);
+    if (!customTempo) tempo = trackRate;
+    applyTempo();
+    refresh |= REFRESH_TRACKLIST | REFRESH_TRACKINFO | REFRESH_CONTROL | REFRESH_SETTING;
     wantStartPlay = FALSE;
 }
 
 static void stopPlay()
 {
-    XGM_stopPlay();
+    if (Z80_getLoadedDriver() == Z80_DRIVER_XGM2)
+    {
+        XGM2_stop();
+        XGM2_stopPCM(SOUND_PCM_CH1);
+        XGM2_stopPCM(SOUND_PCM_CH2);
+        XGM2_stopPCM(SOUND_PCM_CH3);
+    }
+    else XGM_stopPlay();
+
     elapsed = -1;
     trackPlayedRawIndex = -1;
     trackPlayed = -1;
     trackInfo = NULL;
     paused = FALSE;
+    wantStartPlay = FALSE;
+    frameToParse = 0;
     playStateCnt = 0;
     total = -1;
 
     refresh |= REFRESH_TRACKLIST | REFRESH_TRACKINFO | REFRESH_CONTROL;
 }
 
+static void updatePlayback()
+{
+    const bool xgm2 = Z80_getLoadedDriver() == Z80_DRIVER_XGM2;
+
+    if ((trackPlayed >= 0) && !paused && !wantStartPlay)
+    {
+        const bool playing = xgm2 ? XGM2_isPlaying() : XGM_isPlaying();
+        if (playing)
+        {
+            const s32 newElapsed = xgm2 ? XGM2_getElapsed() : XGM_getElapsed();
+            if (!xgm2 && (newElapsed > elapsed)) frameToParse += newElapsed - elapsed;
+            elapsed = newElapsed;
+            playIdleCnt = 0;
+        }
+        // Leave a short gap before moving to the next track.
+        else if (++playIdleCnt > (IS_PAL_SYSTEM ? 50 : 60))
+        {
+            trackPlayedRawIndex++;
+            trackPlayed++;
+            if (trackPlayed >= numMusic) trackPlayed = 0;
+            wantStartPlay = TRUE;
+        }
+    }
+
+    if (xgm2)
+    {
+        cpuload = XGM2_getCPULoad(TRUE);
+        dmawaitload = XGM2_getDMAWaitTime(TRUE);
+    }
+    else
+    {
+        const u32 load = XGM_getCPULoad();
+        cpuload = load & 0xFFFF;
+        dmawaitload = load >> 16;
+    }
+}
+
+static u16 getTrackRate(const MusicTrack* track)
+{
+    if (track->driver == Z80_DRIVER_XGM2) return XGM2_isPAL(track->data) ? 50 : 60;
+
+    // The compiled XGM header stores the PAL flag in bit 0 of byte $FF.
+    return (track->data[0xFF] & 1) ? 50 : 60;
+}
+
+static void applyTempo()
+{
+    const u16 value = fastForward ? min(MAX_TEMPO, tempo * 3) : tempo;
+    if (Z80_getLoadedDriver() == Z80_DRIVER_XGM2) XGM2_setMusicTempo(value);
+    else XGM_setMusicTempo(value);
+}
+
+static void adjustTempo(s16 delta)
+{
+    const s16 value = (s16) tempo + delta;
+    tempo = max(1, min(MAX_TEMPO, value));
+    customTempo = tempo != trackRate;
+    applyTempo();
+    refresh |= REFRESH_SETTING;
+}
+
 static XD3* getTrackInfo(u16 index)
 {
     XD3* result = &trackInfos[index];
 
-    // not yet initialized ?
-    if (result->duration == 0)
-        XGM_getXD3(xgm_musics[index], result);
+    // The fallback title also marks cached tracks with no XD3 metadata.
+    if (!result->trackName)
+    {
+        const MusicTrack* track = &musicTracks[index];
+        if (track->driver == Z80_DRIVER_XGM2) XGM2_getXD3(track->data, result);
+        else XGM_getXD3(track->data, result);
+        if (!*result->trackName) result->trackName = track->fallbackTitle;
+    }
 
     return result;
 }
@@ -729,12 +818,7 @@ static void drawPlayingStates()
             drawTime(elapsed, 29, 8);
             // update progress bar
             if (total > 0)
-            {
-                u16 elapsedS = elapsed >> 5;
-                u16 totalS = total >> 5;
-
-                updateProgressBar(((elapsedS * PROGRESS_MAX) / totalS) + 2);
-            }
+                updateProgressBar(((min(elapsed, total) * PROGRESS_MAX) / total) + 2);
         }
         if (fastForward || (playStateCnt == 0) || (draw == 8))
             drawTime(total, 35, 8);
@@ -872,8 +956,8 @@ static void drawTrackInfo()
         VDP_drawText(str, 8, 10);
         SYS_enableInts();
 
-        // duration
-        drawTime(trackInfo->duration, 35, 10);
+        // Duration (one play, before any repeat); missing tags have no duration.
+        drawTime(trackInfo->duration ? (s32) trackInfo->duration : -1, 35, 10);
 
         len = strlen(trackInfo->authorName);
         if (len > 16)
@@ -940,7 +1024,7 @@ static void drawShortTrackInfo(s16 planIndex, u16 index)
     u16 len;
     XD3 *info;
     char str[80];
-    char *src;
+    const char *src;
     char *dst;
 
     posY = planIndex & 63;
@@ -953,31 +1037,22 @@ static void drawShortTrackInfo(s16 planIndex, u16 index)
     // get track infos
     info = getTrackInfo(shuffledIndexes[index]);
 
-    // draw track number
+    // Draw the playlist position and which driver will play the track.
     uintToStr(index, str, 2);
-    // separation
-    str[2] = ' ';
+    strcpy(&str[2], musicTracks[shuffledIndexes[index]].driver == Z80_DRIVER_XGM2 ? " XGM2 " : " XGM  ");
 
     src = info->trackName;
-    dst = &str[3];
+    dst = &str[8];
 
-    // copy track name (limit to 61 characters max)
-    len = min(strlen(src), 61);
+    // The tilemap line has room for 63 characters starting at column 1.
+    len = min(strlen(src), 55);
     i = len;
     while(i--) *dst++ = *src++;
 
-    // track name > 60 --> replace last character by '.'
-    if (len > 60)
-    {
-        *--dst = '.';
-        dst++;
-    }
-    else
-    {
-        // complete with blank
-        i = 61 - len;
-        while(i--) *dst++ = ' ';
-    }
+    if ((len == 55) && *src) dst[-1] = '.';
+
+    i = 55 - len;
+    while(i--) *dst++ = ' ';
     // end of text
     *dst = 0;
 
@@ -1002,12 +1077,11 @@ static void drawTime(s32 time, u16 x, u16 y)
     char str1[16];
     char str2[4];
 
-    if (time == -1) strcpy(str1, "--:--");
+    if (time < 0) strcpy(str1, "--:--");
     else
     {
-        const u16 divider = (IS_PAL_SYSTEM) ? 50 : 60;
-        u16 mn = time / (60 * divider);
-        u16 sec = (time / divider) % 60;
+        u16 mn = time / (60 * trackRate);
+        u16 sec = (time / trackRate) % 60;
 
         uintToStr(mn, str1, 2);
         strcat(str1, ":");
@@ -1023,9 +1097,13 @@ static void drawTime(s32 time, u16 x, u16 y)
 static void drawChipsStates()
 {
     drawZ80Load();
-    drawYMState();
-    drawPCMState();
-    drawPSGState();
+    if (Z80_getLoadedDriver() == Z80_DRIVER_XGM2) drawXGM2PCMState();
+    else
+    {
+        drawYMState();
+        drawPCMState();
+        drawPSGState();
+    }
 
     SYS_disableInts();
     if (needProgressUpload)
@@ -1054,7 +1132,7 @@ static void drawChipsStates()
 
 static void drawZ80Load()
 {
-    const u16 h1 = (cpuload - 25) >> 1;
+    const u16 h1 = (cpuload > 25) ? (cpuload - 25) >> 1 : 0;
     const u16 h2 = dmawaitload >> 1;
     u32 c1, c2;
 
@@ -1185,6 +1263,7 @@ static u8* drawPCM(u8* dst, u16 addr)
     u16 i;
     u16 x;
 
+    if (!addr) return dst + (32 * 4 * 3);
     pcm = (s8*) (addr << 8);
 
     // draw waveform (3 column per channel)
@@ -1269,6 +1348,26 @@ static void drawPCMState()
     // draw PCM
     dst = drawPCM(dst, addr[0]);
     drawPCM(dst, addr[1]);
+
+    evenCnt++;
+}
+
+static void drawXGM2PCMState()
+{
+    // XGM2 exposes three PCM activity flags, not waveform positions.
+    const u8 active = XGM2_isPlayingPCM(SOUND_PCM_CH1_MSK | SOUND_PCM_CH2_MSK | SOUND_PCM_CH3_MSK);
+    const u16 first = (evenCnt & 1) ? 2 : 0;
+    u8* dst = pcmTileBuffer + (32 * 4 * 3 * first);
+    memset(dst, 0, sizeof(pcmTileBuffer) / 2);
+
+    for (u16 channel = first; channel < first + 2; channel++, dst += 32 * 4 * 3)
+    {
+        if (active & (1 << channel))
+        {
+            for (u16 column = 0; column < 3; column++)
+                memset(dst + (32 * 4 * column) + (4 * 15), 0x99, 4 * 2);
+        }
+    }
 
     evenCnt++;
 }
@@ -1514,24 +1613,8 @@ static void doJoyActions()
             else if ((pressTime >= 7) && (!(pressTime & 7)))
                 repeat = 1;
 
-            if (repeat)
-            {
-                if (state & BUTTON_UP) tempo += repeat;
-                else tempo -= repeat;
-
-                if (tempo < 1) tempo = 1;
-                else if (tempo > MAX_TEMPO) tempo = MAX_TEMPO;
-
-                XGM_setMusicTempo(tempo);
-                if (IS_PAL_SYSTEM) tempoDef = 50;
-                else tempoDef = 60;
-
-                // refresh player settings
-                refresh |= REFRESH_SETTING;
-            }
+            if (repeat) adjustTempo((state & BUTTON_UP) ? repeat : -repeat);
         }
-
-        fastForward = FALSE;
     }
     else
     {
@@ -1557,20 +1640,13 @@ static void doJoyActions()
                 refresh |= REFRESH_TRACKLIST;
             }
         }
+    }
 
-        // fast forward ?
-        if (state & BUTTON_C)
-        {
-            // directly alter xgm driver timer
-            if (XGM_isPlaying()) xgmTempoCnt -= 800;
-            fastForward = TRUE;
-        }
-        else
-        {
-            // stop immediately fast forward
-            if (fastForward) xgmTempoCnt = 0;
-            fastForward = FALSE;
-        }
+    const bool forward = ((state & (BUTTON_C | BUTTON_START)) == BUTTON_C) && (trackPlayed >= 0) && !paused;
+    if (forward != fastForward)
+    {
+        fastForward = forward;
+        applyTempo();
     }
 
     // no need to count over 5 seconds
@@ -1578,7 +1654,7 @@ static void doJoyActions()
         pressTime -= (MAX_PRESSTIME / 2);
 }
 
-static void joyEvent(u16 joy, u16 changed, u16 state)
+static void joyEvent(u16 changed, u16 state)
 {
     u16 pressed = changed & state;
 
@@ -1597,17 +1673,7 @@ static void joyEvent(u16 joy, u16 changed, u16 state)
         // alternate action
         if (pressed & (BUTTON_UP | BUTTON_DOWN))
         {
-            if (pressed & BUTTON_UP) tempo++;
-            else tempo--;
-
-            if (tempo < 1) tempo = 1;
-            else if (tempo > MAX_TEMPO) tempo = MAX_TEMPO;
-
-            XGM_setMusicTempo(tempo);
-            if (IS_PAL_SYSTEM) tempoDef = 50;
-            else tempoDef = 60;
-
-            refresh |= REFRESH_SETTING;
+            adjustTempo((pressed & BUTTON_UP) ? 1 : -1);
         }
         else if (pressed & (BUTTON_LEFT | BUTTON_RIGHT))
         {
@@ -1617,9 +1683,7 @@ static void joyEvent(u16 joy, u16 changed, u16 state)
             if (loop < 1) loop = 0;
             else if (loop > MAX_LOOP) loop = MAX_LOOP;
 
-            if (loop == MAX_LOOP) XGM_setLoopNumber(-1);
-            else XGM_setLoopNumber(loop);
-
+            // Both drivers latch the loop count on the next start.
             refresh |= REFRESH_SETTING;
         }
 
@@ -1714,19 +1778,21 @@ static void joyEvent(u16 joy, u16 changed, u16 state)
                 if (trackPlayed < 0) trackPlayed += numMusic;
                 wantStartPlay = TRUE;
             }
-            else
+            else if (!wantStartPlay)
             {
                 if (paused)
                 {
                     paused = FALSE;
                     playStateCnt = 0;
-                    XGM_resumePlay();
+                    if (Z80_getLoadedDriver() == Z80_DRIVER_XGM2) XGM2_resume();
+                    else XGM_resumePlay();
                 }
                 else
                 {
                     paused = TRUE;
                     playStateCnt = 0;
-                    XGM_pausePlay();
+                    if (Z80_getLoadedDriver() == Z80_DRIVER_XGM2) XGM2_pause();
+                    else XGM_pausePlay();
                 }
 
                 refresh |= REFRESH_CONTROL;
@@ -1743,23 +1809,29 @@ static void joyEvent(u16 joy, u16 changed, u16 state)
     if (changed & BUTTON_START)
         refresh |= REFRESH_CONTROL;
 
-    // PCM 1
-    if (pressed & BUTTON_X)
+    if (Z80_getLoadedDriver() == Z80_DRIVER_XGM2)
     {
-        XGM_setPCM(64, pcm_hat2, sizeof(pcm_hat2));
-        XGM_startPlayPCM(64, 1, SOUND_PCM_CH2);
+        if (pressed & BUTTON_X) XGM2_playPCM(pcm2_hat, sizeof(pcm2_hat), SOUND_PCM_CH2);
+        if (pressed & BUTTON_Y) XGM2_playPCM(pcm2_snare, sizeof(pcm2_snare), SOUND_PCM_CH3);
+        if (pressed & BUTTON_Z) XGM2_playPCM(pcm2_voice, sizeof(pcm2_voice), SOUND_PCM_CH1);
     }
-    // PCM 2
-    if (pressed & BUTTON_Y)
+    else
     {
-        XGM_setPCM(65, pcm_snare2, sizeof(pcm_snare2));
-        XGM_startPlayPCM(65, 1, SOUND_PCM_CH3);
-    }
-    // PCM 3
-    if (pressed & BUTTON_Z)
-    {
-        XGM_setPCM(66, pcm_voice, sizeof(pcm_voice));
-        XGM_startPlayPCM(66, 1, SOUND_PCM_CH4);
+        if (pressed & BUTTON_X)
+        {
+            XGM_setPCM(64, pcm_hat2, sizeof(pcm_hat2));
+            XGM_startPlayPCM(64, 1, SOUND_PCM_CH2);
+        }
+        if (pressed & BUTTON_Y)
+        {
+            XGM_setPCM(65, pcm_snare2, sizeof(pcm_snare2));
+            XGM_startPlayPCM(65, 1, SOUND_PCM_CH3);
+        }
+        if (pressed & BUTTON_Z)
+        {
+            XGM_setPCM(66, pcm_voice, sizeof(pcm_voice));
+            XGM_startPlayPCM(66, 1, SOUND_PCM_CH4);
+        }
     }
 }
 
@@ -1774,47 +1846,7 @@ void vint()
     // update track list scroll position
     updateListScroll();
 
-    // music is playing ?
-    if ((trackPlayed != -1) && !paused)
-    {
-        // music not yet finish...
-        if (XGM_isPlaying())
-        {
-            // update elapsed and frameToParse
-            u32 newElapsed = XGM_getElapsed();
-            s32 delta;
-
-            if (elapsed == -1) delta = newElapsed;
-            else delta = newElapsed - elapsed;
-
-            frameToParse += delta;
-            elapsed = newElapsed;
-            playIdleCnt = 0;
-        }
-        // music finished ?
-        else
-        {
-            // more than 1 second finished ?
-            if (playIdleCnt > 60)
-            {
-                // pass to next track
-                trackPlayedRawIndex++;
-                trackPlayed++;
-                if (trackPlayed >= numMusic) trackPlayed = 0;
-                wantStartPlay = TRUE;
-            }
-            else playIdleCnt++;
-        }
-    }
-
-    // 1 more frame to update for YM2612 env calculation
-    frameToUpdate++;
-
-    // update Z80 cpu meter
-    u32 load = XGM_getCPULoad();
-
-    cpuload = load & 0xFFFF;
-    dmawaitload = load >> 16;
+    if (Z80_getLoadedDriver() == Z80_DRIVER_XGM) frameToUpdate++;
 }
 
 HINTERRUPT_CALLBACK hint()

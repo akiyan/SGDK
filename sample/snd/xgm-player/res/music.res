@@ -1,4 +1,4 @@
-XGM xgm_1 "The Drum Run Rave.vgm"
+XGM2 xgm2_1 "The Drum Run Rave.vgm"
 XGM xgm_2 "Singularity.vgm"
 XGM xgm_3 "Pump It.vgm"
 XGM xgm_4 "City Lights (Act 2).vgm"
@@ -17,3 +17,6 @@ WAV pcm_hat2 "hat2.wav" XGM
 WAV pcm_voice "voice.wav" XGM
 WAV pcm_snare1 "snare1.wav" XGM
 WAV pcm_snare2 "snare2.wav" XGM
+WAV pcm2_hat "hat2.wav" XGM2
+WAV pcm2_snare "snare2.wav" XGM2
+WAV pcm2_voice "voice.wav" XGM2

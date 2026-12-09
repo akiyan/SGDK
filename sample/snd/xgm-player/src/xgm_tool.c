@@ -117,29 +117,33 @@ void XGM_getXD3(const u8* xgm, XD3* xd3)
         // add both size field len (music and xd3)
         offset += 8;
 
-        xd3->trackName = (char*) (xgm + offset);
+        xd3->trackName = (const char*) (xgm + offset);
         offset += strlen(xd3->trackName) + 1;
-        xd3->gameName = (char*) (xgm + offset);
+        xd3->gameName = (const char*) (xgm + offset);
         offset += strlen(xd3->gameName) + 1;
-        xd3->authorName = (char*) (xgm + offset);
+        xd3->authorName = (const char*) (xgm + offset);
         offset += strlen(xd3->authorName) + 1;
-        xd3->date = (char*) (xgm + offset);
+        xd3->date = (const char*) (xgm + offset);
         offset += strlen(xd3->date) + 1;
-        xd3->conversionAuthor = (char*) (xgm + offset);
+        xd3->conversionAuthor = (const char*) (xgm + offset);
         offset += strlen(xd3->conversionAuthor) + 1;
-        xd3->notes = (char*) (xgm + offset);
+        xd3->notes = (const char*) (xgm + offset);
         offset += strlen(xd3->notes) + 1;
         xd3->duration = (xgm[offset + 0] << 0) + (xgm[offset + 1] << 8) + (xgm[offset + 2] << 16) + (xgm[offset + 3] << 24);
         offset += 4;
         xd3->loopDuration = (xgm[offset + 0] << 0) + (xgm[offset + 1] << 8) + (xgm[offset + 2] << 16) + (xgm[offset + 3] << 24);
         offset += 4;
     }
+    else *xd3 = (XD3) { "", "", "", "", "", "", 0, 0 };
 }
 
-s32 XD3_getDuration(XD3* xd3, s16 loopCnt)
+s32 XD3_getDuration(const XD3* xd3, s16 loopCnt)
 {
     s32 result = xd3->duration;
     u32 loopDuration = xd3->loopDuration;
+
+    // No timing information (e.g. music without an XD3 tag).
+    if (result == 0) return -1;
 
     if (loopDuration)
     {
