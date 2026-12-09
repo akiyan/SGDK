@@ -212,6 +212,34 @@ bool XGM2_playPCM(const u8 *sample, const u32 len, const SoundPCMChannel channel
 bool XGM2_playPCMEx(const u8 *sample, const u32 len, const SoundPCMChannel channel, const u8 priority, const bool halfRate, const bool loop);
 /**
  *  \brief
+ *      Same as #XGM2_playPCMEx(..) for a packed sample (4 bits a sample, XGM2 music player driver).<br>
+ *      A packed sample is a run of codes: each byte names a pair of samples in the 512-byte codebook that opens the
+ *      32 KB ROM bank holding it (the 256 first samples at bank offset 0x000, then the 256 second ones at 0x100,
+ *      8 bits signed).<br>
+ *      The codes skip that codebook: a sample crossing into the next bank goes on 512 bytes into it.<br>
+ *      Packed playback costs the Z80 more time a sample than raw playback: with music playing, one PCM channel at a
+ *      time keeps up, raw or packed, but two channels at once delay the music frames (a few with raw samples, several
+ *      times more with packed ones). Keep packed samples for sounds which don't play over music with another one.
+ *
+ *  \param sample
+ *      Address of the first code, should be 256 bytes boundary aligned
+ *  \param len
+ *      Number of samples it plays (twice the number of codes), should be a multiple of 64
+ *  \param channel
+ *      Channel to use to play sample (see #XGM2_playPCMEx(..))
+ *  \param priority
+ *      Value should go from 0 to 15 (see #XGM2_playPCMEx(..))
+ *  \param halfRate
+ *      Set to TRUE to play the sample at half rate (6.65 Khz) instead of default 13.3 Khz
+ *  \param loop
+ *      Set to TRUE to enable looping sample play
+ *  \return FALSE if there is no channel available to play the PCM, TRUE otherwise
+ *
+ *  \see XGM2_playPCMEx
+ */
+bool XGM2_playPackedPCMEx(const u8 *sample, const u32 len, const SoundPCMChannel channel, const u8 priority, const bool halfRate, const bool loop);
+/**
+ *  \brief
  *      Stop play PCM on specified channel (XGM2 music player driver).<br>
  *      No effect if no sample was currently playing on this channel.
  *

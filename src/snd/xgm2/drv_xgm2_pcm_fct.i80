@@ -112,3 +112,136 @@ setBankForPCM
             EI                          ;                           ' 4     |
 
             RET
+
+
+; clearPCMSegment
+; ---------------
+; dst       --> DE  --> dst
+;               A   --> ?
+;               B   --> ?
+;
+; clear 64 bytes of destination PCM buffer (silent channel 0, or before mixing packed PCM in it)
+
+clearPCMSegment
+
+            clearPCMBuffer
+
+            RET
+
+
+; unsignPCMSegment
+; ----------------
+; dst       --> DE  --> dst
+;               A   --> ?
+;               BC  --> ?
+;
+; unsign 64 bytes of destination PCM buffer (silent channel 2, or after mixing packed PCM in it)
+
+unsignPCMSegment
+
+            unsignPCMBuffer
+
+            RET
+
+
+; mixPackedPCMSegment
+; -------------------
+; PCM params    --> A               ; b6 = half speed
+; src.LM        --> HL  --> src.LM  ; codes LM bytes (b15-b0)
+; src.H         --> IXH --> src.H   ; codes H byte (b23-b16)
+; dst           --> DE  --> dst     ; destination PCM circular buffer
+;                   BC  --> ?
+;                   IY  --> ?
+;                   A   --> ?
+;                   A'  --> ?
+;
+; mix 64 samples of packed PCM (4 bits a sample) in destination PCM buffer (signed: channel 2 unsigns after)
+; Each code byte names a pair of samples in the 512-byte codebook that opens the 32 KB bank holding the
+; codes: the first samples at bank offset $000 + code, the second ones at $100 + code. Codes start after
+; that codebook, so when they cross into the next bank they go on at its offset $200.
+; 18 samples
+
+mixPackedPCMSegment
+
+            AND     $40                 ; A = half speed            ' 7     |
+            LD      IYH, A              ; IYH = half speed          ' 8     | 26
+            LD      IYL, 16             ; 16 x 4 samples            ' 11    |
+
+            LD      A, H                ; A = bit 8-15              ' 4     |
+            AND     $80                 ; A = bit 15                ' 7     | 15
+            EX      AF, AF'             ; save src.b15 in A'        ' 4     |
+
+            SAMPLE_OUTPUT_NOINT_FASTCALL
+
+            LD      A, H                ; A = bit 8-15              ' 4     |
+            RLA                         ; C flag = bit 15           ' 4     |
+            LD      A, IXH              ; A = bit 16-23             ' 8     | (20)
+            RLA                         ; A = bit 15-22             ' 4     |
+
+            CALL    setBankForPCM       ; set bank for src          ' 149   | (169)
+            SET     7, H                ; H |= $80 (bank access)    ' 8     | (177)
+
+            LD      B, H                ;                           ' 4     |
+            LD      C, L                ; BC = codes                ' 4     | 15 (192)
+            LD      H, $80              ; H = codebook              ' 7     |
+
+            LD      A, IYH              ;                           ' 8     |
+            OR      A                   ; half speed ?              ' 4     | 22 (214)
+            JP      NZ, .loop_hs        ;                           ' 10    |
+
+            ; the loops run a bit slower than the sample timer like the other mix loops, so the output that
+            ; ends them (it resets the timer) never comes before its tick and the next waited output syncs
+
+.loop
+            sampleOutputNoIntDirectFast
+
+            mixPackedPCM2               ; 4 samples per loop        ' 102   |
+            mixPackedPCM2               ;                           ' 102   |
+            wait4                       ; sync                      ' 4     | (226)
+            DEC     IYL                 ;                           ' 8     |
+            JP      NZ, .loop           ;                           ' 10    | (270)
+
+            JP      .done
+
+.loop_hs
+            sampleOutputNoIntDirectFast
+
+            mixPackedPCM2HS             ; 4 samples per loop        ' 178   |
+            wait22                      ; sync                      ' 22    |
+            wait7                       ;                           ' 7     | (225)
+            DEC     IYL                 ;                           ' 8     |
+            JP      NZ, .loop_hs        ;                           ' 10    | (269)
+
+.done
+            sampleOutputNoIntDirect     ; on the loops' cadence, resets the timer
+
+            LD      H, B                ;                           ' 4     |
+            LD      L, C                ; HL = codes                ' 4     |
+            LD      A, L                ; check if changing H       ' 4     | 23
+            OR      A                   ; (L == 0) ?                ' 4     |
+            JR      NZ, .same_H         ;   --> inc H               ' 7     |
+
+            INC     H                   ; inc H                     ' 4     |
+
+.same_H
+            LD      A, H                ; check if changing bank    ' 4     |
+            OR      L                   ; (HL == 0) ?               ' 4     | 18
+            JP      NZ, .same_bank      ;  --> change bank          ' 10    |
+
+            EX      AF, AF'             ; A.b7 = src.b15            ' 4     |
+            ADD     $80                 ; change bank               ' 7     | 18
+            JR      NZ, .reset_H        ; (new src.b15 == 0) ?      ' 7     |
+
+            INC     IXH                 ;   --> increment src.H     ' 8     |
+
+.reset_H
+            OR      $02                 ; skip the codebook of the new bank
+            LD      H, A                ; new H                     ' 4     |
+            RET
+
+.same_bank
+            RES     7, H                ; H &= $7F                  ' 8     |
+            EX      AF, AF'             ; A.b7 = src.b15            ' 4     |
+            OR      H                   ; A.b7 = src.b15 | H        ' 4     | 20
+            LD      H, A                ; restore H                 ' 4     |
+            RET

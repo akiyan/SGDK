@@ -23,7 +23,9 @@
 ; Note that it's possible to enable half speed PCM playback:
 ; For instance if PCM playback rate is set to 13.3 Khz, then you can play PCM at full rate (13.3 Khz) or half rate (13.3 / 2 = 6.65 Khz)
 ; This feature allows to limit ROM usage for samples which don't need high playback rate.
-; PCM can be 4bit ADPCM compressed or 8bit RAW, also they can be looped from a loop point (64 bytes aligned).
+; PCM can be 8bit RAW or packed (4 bits a sample), also they can be looped from a loop point (64 bytes aligned).
+; A packed sample is a run of codes: each byte names a pair of samples in the 512-byte codebook that opens the 32 KB bank
+; holding it (first samples at bank offset $000 + code, second ones at $100 + code); the codes skip that codebook.
 ;
 ; The driver supports playing SFX through PCM channels, note that normally channel 0 is reserved for music so prefer channel 1 or channel 2 for SFX.
 ; Ideally the driver would also support FM and PSG SFX.
@@ -183,7 +185,7 @@ PLAY_ARG_FM_ADDR    EQU     PARAMS+$00      ; FM stream address (b8-b23)
 PLAY_ARG_PSG_ADDR   EQU     PARAMS+$02      ; PSG stream address (b8-b23)
 PLAY_ARG_LOOP       EQU     PARAMS+$04      ; number of loop (0 = no loop, 255 = infinite)
 
-PCM_ARG             EQU     PARAMS+$05      ; base PCM arg: b0-b3 = priority (0 to 15); b6 = half speed; b7 = loop
+PCM_ARG             EQU     PARAMS+$05      ; base PCM arg: b0-b3 = priority (0 to 15); b5 = packed; b6 = half speed; b7 = loop
 PCM0_ARG            EQU     PARAMS+$05      ; PCM0 arg: b0-b3 = priority (0 to 15); b6 = half speed; b7 = loop
 PCM1_ARG            EQU     PARAMS+$06      ; PCM1 arg: b0-b3 = priority (0 to 15); b6 = half speed; b7 = loop
 PCM2_ARG            EQU     PARAMS+$07      ; PCM2 arg: b0-b3 = priority (0 to 15); b6 = half speed; b7 = loop
@@ -273,7 +275,7 @@ PCM_VARS            EQU     VARS+$D0        ; PCM vars ($D0-$E7 = 8 bytes per ch
 
 PCM_ADDR_OFF        EQU     $00             ; PCM internal addr - 3 bytes (b0-b23 with b0-b5 = 0)
 PCM_LEN_OFF         EQU     $03             ; PCM internal len - 2 bytes (b6-b21)
-PCM_PRIO_EXT_OFF    EQU     $05             ; b0-b3 = priority (0-15); b4 = params changed; b6 = half speed; b7 = loop
+PCM_PRIO_EXT_OFF    EQU     $05             ; b0-b3 = priority (0-15); b4 = params changed; b5 = packed; b6 = half speed; b7 = loop
 
 PCM_ADDR            EQU     (PCM_VARS + PCM_ADDR_OFF)
 PCM_LEN             EQU     (PCM_VARS + PCM_LEN_OFF)
@@ -615,6 +617,231 @@ interrupt                                           ; VInt process
 
 ;            BLOCK   $0200-$
 
+
+
+; main loop is busy filling the PCM buffers
+
+main_loop
+
+            CALL    sampleOutputNoIntSafeFunc
+
+; fill PCM buffer here
+; --------------------
+
+; #PCM0
+; -----
+
+pcm0
+            LD      HL, PCM_WRITE_POS       ;                       ' 10    |
+            LD      D, PCM_BUFFER_H         ;                       ' 7     | (24)
+            LD      E, (HL)                 ; DE = PCM dest         ' 7     |
+
+            LD      HL, STATUS              ;                       ' 10    |
+            BIT     STAT_PCM0_SFT, (HL)     ; PCM0 playing ?        ' 12    | 29 (53)
+            JR      NZ, .play               ;                       ' 7     |
+
+.silent
+            CALL    clearPCMSegment         ; just clear PCM buffer
+            JP      pcm1
+
+.play                                       ;                       ' 58
+            LD      A, 4                    ;                       ' 7     |
+            LD      (DAC_ENABLED_CNT), A    ; reset DAC en. counter ' 13    | 20 (78)
+
+            DI                              ; protect PCM vars acc. ' 4     |
+            LD      HL, (PCM0_ADDR+0)       ; HL = PCM src.ML       ' 16    |
+            LD      A, (PCM0_ADDR+2)        ;                       ' 13    | 41 (119)
+            LD      IXH, A                  ; IXH = FM buf src.H    ' 8     |
+
+            LD      A, (PCM0_PRIO_EXT)      ; A.b6 = half speed     ' 13    |
+            EI                              ;                       ' 4     |
+            BIT     5, A                    ; packed ?              ' 8     |
+            JP      NZ, .play_packed        ;                       ' 10    | 49 (168)
+            ADD     A                       ; A.b7 = half speed     ' 4     |
+            JP      M, .play_hs             ;                       ' 10    |
+
+.play_norm                                  ; 168
+            SAMPLE_OUTPUT_NOINT_FASTCALL
+            fillPCMBuffer                   ; 154
+            JP      .done                   ; 164
+
+.play_packed
+            PUSH    AF                      ; save PCM params
+            CALL    clearPCMSegment         ; mix into silence
+            LD      A, E                    ;
+            SUB     64                      ;
+            LD      E, A                    ; DE = PCM dest
+            POP     AF                      ; A = PCM params
+            CALL    mixPackedPCMSegment
+            JP      .done
+
+.play_hs                                    ; 150
+            SAMPLE_OUTPUT_NOINT_FASTCALL
+            fillPCMBufferHS                 ; 150
+
+.done
+            SAMPLE_OUTPUT_NOINT_FASTCALL
+            updatePCM 0                     ;
+
+; #PCM1
+; -----
+
+pcm1
+            LD      HL, STATUS              ;                       ' 10    |
+            BIT     STAT_PCM1_SFT, (HL)     ; PCM1 not playing ?    ' 12    | (32)
+            JP      Z, pcm2                 ;   --> next            ' 10    |
+
+.play
+            LD      A, E                    ;                       ' 4     |
+            SUB     64                      ;                       ' 7     | 15 (47)
+            LD      E, A                    ; DE = PCM dest         ' 4     |
+
+            LD      A, 4                    ;                       ' 7     |
+            LD      (DAC_ENABLED_CNT), A    ; reset DAC en. counter ' 13    | 20 (67)
+
+            DI                              ; protect PCM vars acc. ' 4     |
+            LD      HL, (PCM1_ADDR+0)       ; HL = PCM src.ML       ' 16    |
+            LD      A, (PCM1_ADDR+2)        ;                       ' 13    | 41 (108)
+            LD      IXH, A                  ; IXH = FM buf src.H    ' 8     |
+
+            LD      A, (PCM1_PRIO_EXT)      ; A.b6 = half speed     ' 13    |
+            EI                              ;                       ' 4     |
+            BIT     5, A                    ; packed ?              ' 8     |
+            JP      NZ, .play_packed        ;                       ' 10    | 49 (157)
+            ADD     A                       ; A.b7 = half speed     ' 4     |
+            JP      M, .play_hs             ;                       ' 10    |
+
+.play_norm
+            mixPCMBuffer
+            JP      .done
+
+.play_packed
+            CALL    mixPackedPCMSegment
+            JP      .done
+
+.play_hs                                    ;                       ' 111
+            mixPCMBufferHS
+
+.done
+            CALL    sampleOutputNoIntSafeFunc
+            updatePCM 1                     ;                       ' 42
+
+; #PCM2
+; -----
+
+pcm2
+            LD      A, E                    ;                       ' 4     |
+            SUB     64                      ;                       ' 7     | (15)
+            LD      E, A                    ; DE = PCM dest         ' 4     |
+
+            LD      HL, STATUS              ;                       ' 10    |
+            BIT     STAT_PCM2_SFT, (HL)     ; PCM2 playing ?        ' 12    | 29 (44)
+            JR      NZ, .play               ;                       ' 7     |
+
+.silent
+            CALL    unsignPCMSegment        ; just unsign PCM buffer
+            JP      PCM_done
+
+.play                                       ;                       ' 49
+            LD      A, 4                    ;                       ' 7     |
+            LD      (DAC_ENABLED_CNT), A    ; reset DAC en. counter ' 13    | 20 (69)
+
+            DI                              ; protect PCM vars acc. ' 4     |
+            LD      HL, (PCM2_ADDR+0)       ; HL = PCM src.ML       ' 16    |
+            LD      A, (PCM2_ADDR+2)        ;                       ' 13    | 41 (110)
+            LD      IXH, A                  ; IXH = FM buf src.H    ' 8     |
+
+            LD      A, (PCM2_PRIO_EXT)      ; A.b6 = half speed     ' 13    |
+            EI                              ;                       ' 4     |
+            BIT     5, A                    ; packed ?              ' 8     |
+            JP      NZ, .play_packed        ;                       ' 10    | 49 (159)
+            ADD     A                       ; A.b7 = half speed     ' 4     |
+            JP      M, .play_hs             ;                       ' 10    |
+
+.play_norm
+            mixUnsignPCMBuffer
+            JP      .done
+
+.play_packed
+            CALL    mixPackedPCMSegment
+            LD      A, E                    ;
+            SUB     64                      ;
+            LD      E, A                    ; DE = PCM dest
+            CALL    unsignPCMSegment        ; unsign the mix
+            JP      .done
+
+.play_hs                                    ;                       ' 113
+            mixUnsignPCMBufferHS
+
+.done
+            CALL    sampleOutputNoIntSafeFunc
+            updatePCM 2                     ;                       ' 42
+
+PCM_done
+            LD      HL, PCM_WRITE_POS       ;                       ' 10    |
+            LD      (HL), E                 ; update PCM write pos  ' 7     | 17 (59)
+
+            LD      A, (DAC_ENABLED_CNT)    ; DAC enabled counter   ' 13    |
+            OR      A                       ; > 0 ?                 ' 4     | 24 (83)
+            JR      NZ, .force_dac_on       ;   --> force DAC on    ' 7     |
+
+            LD      A, (DAC_ENABLE)         ; A = DAC_ENABLE        ' 13    |
+            JP      .set_dac_enabled        ;                       ' 10    | 23 (106)
+
+.force_dac_on                               ;                       ' 88
+            DEC     A                       ; decrement counter     ' 4     |
+            LD      (DAC_ENABLED_CNT), A    ; save                  ' 13    | 17 (105)
+
+            LD      A, $80                  ; A = DAC on            ' 7     | (112)
+
+.set_dac_enabled
+            LD      HL, YMPORT0             ; HL = YM port 0        ' 10    |
+            LD      (HL), $2B               ; DAC enabled reg       ' 7     |
+            INC     L                       ; next port             ' 4     | 28 (140)
+            LD      (HL), A                 ; write value           ' 7     |
+
+
+; IDLE LOOP
+; ---------
+
+idle_loop
+            CALL    sampleOutputNoIntSafeFunc
+
+            DI                              ;                           ' 4     |
+            EXX                             ;                           ' 4     |
+            LD      A, C                    ; A = curr read sample pos  ' 4     | (20)
+            EXX                             ;                           ' 4     |
+            EI                              ;                           ' 4     |
+
+            LD      D, A                    ; D = curr read sample pos  ' 4     | (24)
+
+            isPCMNotFull                    ; PCM buffer not full ?     ' 24    |
+            JP      C, main_loop            ;  --> fill PCM buffer      ' 10    | 34 (58)
+
+            LD      HL, IDLE_TIME_TMP       ; increment idle loop       ' 10    |
+            INC     (HL)                    ;                           ' 11    | 21 (79)
+
+            JP      idle_loop               ;                           ' 10    | (89)
+
+
+; ##############################  functions  ################################
+
+            INCLUDE "z80_fct.i80"           ; basic functions
+
+            INCLUDE "drv_xgm2_fct.i80"      ; driver functions
+            INCLUDE "drv_xgm2_pcm_fct.i80"  ; PCM functions
+            INCLUDE "drv_xgm2_ym_fct.i80"   ; FM functions
+            INCLUDE "drv_xgm2_psg_fct.i80"  ; PSG functions
+
+
+; ###########################       start      ##############################
+
+; The start code runs once, so it sits where the FM command buffer will be: the driver only reads that
+; buffer after writing commands into it. Code must end before the PCM buffer.
+
+            BLOCK   PCM_BUFFER-$            ; (an error when the code runs into it)
+            BLOCK   FM_COM_BUFFER-$
+
 start
             LD      SP, STACK               ; setup stack
             IM      $01                     ; set int mode 1
@@ -704,192 +931,7 @@ cb_loop
             LD      (STATUS), A             ; driver ready :)
             EI                              ; enable interrupts
 
-
-; main loop is busy filling the PCM buffers
-
-main_loop
-
-            CALL    sampleOutputNoIntSafeFunc
-
-; fill PCM buffer here
-; --------------------
-
-; #PCM0
-; -----
-
-pcm0
-            LD      HL, PCM_WRITE_POS       ;                       ' 10    |
-            LD      D, PCM_BUFFER_H         ;                       ' 7     | (24)
-            LD      E, (HL)                 ; DE = PCM dest         ' 7     |
-
-            LD      HL, STATUS              ;                       ' 10    |
-            BIT     STAT_PCM0_SFT, (HL)     ; PCM0 playing ?        ' 12    | 29 (53)
-            JR      NZ, .play               ;                       ' 7     |
-
-.silent
-            clearPCMBuffer                  ; just clear PCM buffer
-            JP      pcm1
-
-.play                                       ;                       ' 58
-            LD      A, 4                    ;                       ' 7     |
-            LD      (DAC_ENABLED_CNT), A    ; reset DAC en. counter ' 13    | 20 (78)
-
-            DI                              ; protect PCM vars acc. ' 4     |
-            LD      HL, (PCM0_ADDR+0)       ; HL = PCM src.ML       ' 16    |
-            LD      A, (PCM0_ADDR+2)        ;                       ' 13    | 41 (119)
-            LD      IXH, A                  ; IXH = FM buf src.H    ' 8     |
-
-            LD      A, (PCM0_PRIO_EXT)      ; A.b6 = half speed     ' 13    |
-            EI                              ;                       ' 4     |
-            ADD     A                       ; A.b7 = half speed     ' 4     | 31 (150)
-            JP      M, .play_hs             ;                       ' 10    |
-
-.play_norm                                  ; 150
-            SAMPLE_OUTPUT_NOINT_FASTCALL
-            fillPCMBuffer                   ; 154
-            JP      .done                   ; 164
-
-.play_hs                                    ; 150
-            SAMPLE_OUTPUT_NOINT_FASTCALL
-            fillPCMBufferHS                 ; 150
-
-.done
-            SAMPLE_OUTPUT_NOINT_FASTCALL
-            updatePCM 0                     ;
-
-; #PCM1
-; -----
-
-pcm1
-            LD      HL, STATUS              ;                       ' 10    |
-            BIT     STAT_PCM1_SFT, (HL)     ; PCM1 not playing ?    ' 12    | (32)
-            JP      Z, pcm2                 ;   --> next            ' 10    |
-
-.play
-            LD      A, E                    ;                       ' 4     |
-            SUB     64                      ;                       ' 7     | 15 (47)
-            LD      E, A                    ; DE = PCM dest         ' 4     |
-
-            LD      A, 4                    ;                       ' 7     |
-            LD      (DAC_ENABLED_CNT), A    ; reset DAC en. counter ' 13    | 20 (67)
-
-            DI                              ; protect PCM vars acc. ' 4     |
-            LD      HL, (PCM1_ADDR+0)       ; HL = PCM src.ML       ' 16    |
-            LD      A, (PCM1_ADDR+2)        ;                       ' 13    | 41 (108)
-            LD      IXH, A                  ; IXH = FM buf src.H    ' 8     |
-
-            LD      A, (PCM1_PRIO_EXT)      ; A.b6 = half speed     ' 13    |
-            EI                              ;                       ' 4     |
-            ADD     A                       ; A.b7 = half speed     ' 4     | 31 (139)
-            JP      M, .play_hs             ;                       ' 10    |
-
-.play_norm
-            mixPCMBuffer
-            JP      .done
-
-.play_hs                                    ;                       ' 111
-            mixPCMBufferHS
-
-.done
-            CALL    sampleOutputNoIntSafeFunc
-            updatePCM 1                     ;                       ' 42
-
-; #PCM2
-; -----
-
-pcm2
-            LD      A, E                    ;                       ' 4     |
-            SUB     64                      ;                       ' 7     | (15)
-            LD      E, A                    ; DE = PCM dest         ' 4     |
-
-            LD      HL, STATUS              ;                       ' 10    |
-            BIT     STAT_PCM2_SFT, (HL)     ; PCM2 playing ?        ' 12    | 29 (44)
-            JR      NZ, .play               ;                       ' 7     |
-
-.silent
-            unsignPCMBuffer                 ; just unsign PCM buffer
-            JP      PCM_done
-
-.play                                       ;                       ' 49
-            LD      A, 4                    ;                       ' 7     |
-            LD      (DAC_ENABLED_CNT), A    ; reset DAC en. counter ' 13    | 20 (69)
-
-            DI                              ; protect PCM vars acc. ' 4     |
-            LD      HL, (PCM2_ADDR+0)       ; HL = PCM src.ML       ' 16    |
-            LD      A, (PCM2_ADDR+2)        ;                       ' 13    | 41 (110)
-            LD      IXH, A                  ; IXH = FM buf src.H    ' 8     |
-
-            LD      A, (PCM2_PRIO_EXT)      ; A.b6 = half speed     ' 13    |
-            EI                              ;                       ' 4     |
-            ADD     A                       ; A.b7 = half speed     ' 4     | 31 (141)
-            JP      M, .play_hs             ;                       ' 10    |
-
-.play_norm
-            mixUnsignPCMBuffer
-            JP      .done
-
-.play_hs                                    ;                       ' 113
-            mixUnsignPCMBufferHS
-
-.done
-            CALL    sampleOutputNoIntSafeFunc
-            updatePCM 2                     ;                       ' 42
-
-PCM_done
-            LD      HL, PCM_WRITE_POS       ;                       ' 10    |
-            LD      (HL), E                 ; update PCM write pos  ' 7     | 17 (59)
-
-            LD      A, (DAC_ENABLED_CNT)    ; DAC enabled counter   ' 13    |
-            OR      A                       ; > 0 ?                 ' 4     | 24 (83)
-            JR      NZ, .force_dac_on       ;   --> force DAC on    ' 7     |
-
-            LD      A, (DAC_ENABLE)         ; A = DAC_ENABLE        ' 13    |
-            JP      .set_dac_enabled        ;                       ' 10    | 23 (106)
-
-.force_dac_on                               ;                       ' 88
-            DEC     A                       ; decrement counter     ' 4     |
-            LD      (DAC_ENABLED_CNT), A    ; save                  ' 13    | 17 (105)
-
-            LD      A, $80                  ; A = DAC on            ' 7     | (112)
-
-.set_dac_enabled
-            LD      HL, YMPORT0             ; HL = YM port 0        ' 10    |
-            LD      (HL), $2B               ; DAC enabled reg       ' 7     |
-            INC     L                       ; next port             ' 4     | 28 (140)
-            LD      (HL), A                 ; write value           ' 7     |
-
-
-; IDLE LOOP
-; ---------
-
-idle_loop
-            CALL    sampleOutputNoIntSafeFunc
-
-            DI                              ;                           ' 4     |
-            EXX                             ;                           ' 4     |
-            LD      A, C                    ; A = curr read sample pos  ' 4     | (20)
-            EXX                             ;                           ' 4     |
-            EI                              ;                           ' 4     |
-
-            LD      D, A                    ; D = curr read sample pos  ' 4     | (24)
-
-            isPCMNotFull                    ; PCM buffer not full ?     ' 24    |
-            JP      C, main_loop            ;  --> fill PCM buffer      ' 10    | 34 (58)
-
-            LD      HL, IDLE_TIME_TMP       ; increment idle loop       ' 10    |
-            INC     (HL)                    ;                           ' 11    | 21 (79)
-
-            JP      idle_loop               ;                           ' 10    | (89)
-
-
-; ##############################  functions  ################################
-
-            INCLUDE "z80_fct.i80"           ; basic functions
-
-            INCLUDE "drv_xgm2_fct.i80"      ; driver functions
-            INCLUDE "drv_xgm2_pcm_fct.i80"  ; PCM functions
-            INCLUDE "drv_xgm2_ym_fct.i80"   ; FM functions
-            INCLUDE "drv_xgm2_psg_fct.i80"  ; PSG functions
+            JP      main_loop               ; go
 
 
 ; #############################  FM jump table   ################################

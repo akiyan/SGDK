@@ -1442,3 +1442,75 @@
 .end
 
             endm                        ;                           ' 78
+
+
+; mixPackedPCM1
+; -------------
+; point to sample (codebook)    ->  HL
+; point to write buffer         ->  DE  ->  point to write buffer
+;
+; mix the codebook sample in output buffer
+; = 38 cycles (+11 when overflow)
+
+            macro mixPackedPCM1
+
+            LD      A, (DE)         ; read 1 sample from write  ' 7     |
+            ADD     (HL)            ; mix with codebook sample  ' 7+3   | (27)
+            JP      PO, .ok         ; check overflow            ' 10    |
+
+            SBC     A               ; fix overflow              ' 4     |
+            XOR     $7F             ; A = $7F/$80               ' 7     | +11
+
+.ok
+            LD      (DE), A         ; store it in write buffer  ' 7     |
+            INC     E               ; next (dest)               ' 4     | 11 (38)
+
+            endm                    ;                           ' 38 (+11)
+
+
+; mixPackedPCM2
+; -------------
+; point to codes (ROM)          ->  BC  ->  next code
+; codebook (ROM)                ->  H
+; point to write buffer         ->  DE  ->  point to write buffer
+;
+; read 1 code and mix the pair of samples it names in output buffer
+; = 102 cycles (+22 max)
+
+            macro mixPackedPCM2
+
+            LD      A, (BC)         ; read code                 ' 7+3   |
+            INC     C               ; next code                 ' 4     | (18)
+            LD      L, A            ; HL = first sample         ' 4     |
+
+            mixPackedPCM1           ;                           ' 38    | (56)
+            INC     H               ; HL = second sample        ' 4     | (60)
+            mixPackedPCM1           ;                           ' 38    | (98)
+            DEC     H               ; back to first samples     ' 4     | (102)
+
+            endm                    ;                           ' 102 (+22)
+
+
+; mixPackedPCM2HS
+; ---------------
+; point to codes (ROM)          ->  BC  ->  next code
+; codebook (ROM)                ->  H
+; point to write buffer         ->  DE  ->  point to write buffer
+;
+; read 1 code and mix the pair of samples it names twice in output buffer (half speed playback speed)
+; = 178 cycles (+44 max)
+
+            macro mixPackedPCM2HS
+
+            LD      A, (BC)         ; read code                 ' 7+3   |
+            INC     C               ; next code                 ' 4     | (18)
+            LD      L, A            ; HL = first sample         ' 4     |
+
+            mixPackedPCM1           ;                           ' 38    |
+            mixPackedPCM1           ;                           ' 38    | (94)
+            INC     H               ; HL = second sample        ' 4     | (98)
+            mixPackedPCM1           ;                           ' 38    |
+            mixPackedPCM1           ;                           ' 38    | (174)
+            DEC     H               ; back to first samples     ' 4     | (178)
+
+            endm                    ;                           ' 178 (+44)

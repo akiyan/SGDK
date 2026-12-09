@@ -562,7 +562,7 @@ static s16 getPCMChannel(const u8 priority)
     return -1;
 }
 
-bool NO_INLINE XGM2_playPCMEx(const u8 *sample, const u32 len, const SoundPCMChannel channel, const u8 priority, const bool halfRate, const bool loop)
+static bool playPCM(const u8 *sample, const u32 len, const SoundPCMChannel channel, const u8 priority, const bool halfRate, const bool loop, const bool packed)
 {
 
     // load the appropriate driver if not already done
@@ -615,8 +615,8 @@ bool NO_INLINE XGM2_playPCMEx(const u8 *sample, const u32 len, const SoundPCMCha
 
     // point to Z80 PCM parameter
     pb = (vu8*) (XGM2_PCM_ARG_BASE + ch);
-    // b0-b3 = priority (0 to 15); b4 = 1; b6 = half speed; b7 = loop
-    *pb = (priority & 0xF) | (halfRate?0x40:0) | (loop?0x80:0) | 0x10;
+    // b0-b3 = priority (0 to 15); b4 = 1; b5 = packed; b6 = half speed; b7 = loop
+    *pb = (priority & 0xF) | (packed?0x20:0) | (halfRate?0x40:0) | (loop?0x80:0) | 0x10;
 
     // point to Z80 command
     pb = (vu8*) Z80_DRV_COMMAND;
@@ -626,6 +626,17 @@ bool NO_INLINE XGM2_playPCMEx(const u8 *sample, const u32 len, const SoundPCMCha
     releaseAccess(busTaken);
 
     return TRUE;
+}
+
+bool NO_INLINE XGM2_playPCMEx(const u8 *sample, const u32 len, const SoundPCMChannel channel, const u8 priority, const bool halfRate, const bool loop)
+{
+    return playPCM(sample, len, channel, priority, halfRate, loop, FALSE);
+}
+
+bool NO_INLINE XGM2_playPackedPCMEx(const u8 *sample, const u32 len, const SoundPCMChannel channel, const u8 priority, const bool halfRate, const bool loop)
+{
+    // a packed sample plays 2 samples a byte: the driver counts len in samples as for raw PCM
+    return playPCM(sample, len, channel, priority, halfRate, loop, TRUE);
 }
 
 bool XGM2_playPCM(const u8 *sample, const u32 len, const SoundPCMChannel channel)
