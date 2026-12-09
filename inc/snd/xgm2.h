@@ -14,6 +14,14 @@
 #ifndef _XGM2_H_
 #define _XGM2_H_
 
+/**
+ *  \brief
+ *      Boundary (in bytes) a PCM sample can start on, for #XGM2_playPCMEx(..) and #XGM2_playPackedPCMEx(..).<br>
+ *      The driver takes a sample address as address / 256 and the 2 bits below in its 2 top bits, which are free as
+ *      samples sit below 4 MB. The same holds for the address a looping sample goes back to.
+ */
+#define XGM2_PCM_START_ALIGN    64
+
 
 /**
  *  \brief
@@ -160,7 +168,7 @@ u8 XGM2_isPlayingPCM(const u16 channel_mask);
  *      The method use a default priority value of 6 which is below the minimum music PCM priority (7)
  *
  *  \param sample
- *      Sample address, should be 256 bytes boundary aligned<br>
+ *      Sample address, should be 64 bytes boundary aligned (a WAV resource is 256 bytes aligned)<br>
  *      (SGDK automatically align WAV resource as needed)
  *  \param len
  *      Size of sample in bytes, should be a multiple of 256<br>
@@ -185,7 +193,7 @@ bool XGM2_playPCM(const u8 *sample, const u32 len, const SoundPCMChannel channel
  *      Note that music may use the first PCM channel so it's better to use channel 2 to 4 for SFX.
  *
  *  \param sample
- *      Sample address, should be 256 bytes boundary aligned<br>
+ *      Sample address, should be 64 bytes boundary aligned (a WAV resource is 256 bytes aligned)<br>
  *      (SGDK automatically align WAV resource as needed)
  *  \param len
  *      Size of sample in bytes, should be a multiple of 256<br>
@@ -222,7 +230,7 @@ bool XGM2_playPCMEx(const u8 *sample, const u32 len, const SoundPCMChannel chann
  *      times more with packed ones). Keep packed samples for sounds which don't play over music with another one.
  *
  *  \param sample
- *      Address of the first code, should be 256 bytes boundary aligned
+ *      Address of the first code, should be 64 bytes boundary aligned (128 samples)
  *  \param len
  *      Number of samples it plays (twice the number of codes), should be a multiple of 64
  *  \param channel

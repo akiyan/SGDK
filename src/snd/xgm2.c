@@ -597,9 +597,9 @@ static bool playPCM(const u8 *sample, const u32 len, const SoundPCMChannel chann
 
     // get slot address in sample id table (use the 3 last slots which aren't used by music)
     pb = (vu8*) (XGM2_PCM_ADDR_ARG_BASE + (ch * 4));
-    // write sample addr
+    // write sample addr: address / 256, with address b6-b7 in b14-b15 (free as samples sit below 4 MB)
     *pb++ = ((u32) sample) >> 8;
-    *pb++ = ((u32) sample) >> 16;
+    *pb++ = ((((u32) sample) >> 16) & 0x3F) | (((u32) sample) & 0xC0);
     // write sample len
     if (halfRate)
     {

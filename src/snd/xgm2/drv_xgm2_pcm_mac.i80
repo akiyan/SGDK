@@ -316,12 +316,15 @@
 .play                                       ;                           ' 80
             SET     STAT_PCM_SFT+ch, C      ; set play status           ' 8     | (88)
 
-            XOR     A                           ;                       ' 4     |
-            LD      (PCM_ADDR+(ch*8)+0), A      ;                       ' 13    | 33 (121)
+            LD      A, H                        ; H.b6-b7 = addr b6-b7  ' 4     |
+            AND     $C0                         ;                       ' 7     |
+            LD      (PCM_ADDR+(ch*8)+0), A      ; set addr b0-b7        ' 13    |
+            XOR     H                           ;                       ' 4     | 48 (136)
+            LD      H, A                        ; HL = addr b8-b21      ' 4     |
             LD      (PCM_ADDR+(ch*8)+1), HL     ; set sample address    ' 16    |
 
             LD      HL, (PCM_LEN_ARG+(ch*4))    ;                       ' 16    |
-            LD      (PCM_LEN+(ch*8)), HL        ; set sample len        ' 16    | 32 (153)
+            LD      (PCM_LEN+(ch*8)), HL        ; set sample len        ' 16    | 32 (168)
 
 .done
             SAMPLE_OUTPUT_FASTCALL
@@ -388,19 +391,21 @@
             LD      HL, ACCESS                  ; protect arg access    ' 10    | (33)
             SET     ACCESS_PCM_ARG, (HL)        ; access PCM args       ' 15    |
 
-            LD      HL, (PCM_ADDR_ARG+(ch*4))   ; --> reset PCM addr    ' 16    | 32 (65)
+            LD      HL, (PCM_ADDR_ARG+(ch*4))   ; --> reset PCM addr    ' 16    |
+            LD      A, H                        ; H.b6-b7 = addr b6-b7  ' 4     |
+            AND     $C0                         ;                       ' 7     |
+            LD      (PCM_ADDR+(ch*8)+0), A      ; set addr b0-b7        ' 13    | 64 (97)
+            XOR     H                           ;                       ' 4     |
+            LD      H, A                        ; HL = addr b8-b21      ' 4     |
             LD      (PCM_ADDR+(ch*8)+1), HL     ;                       ' 16    |
 
             LD      HL, (PCM_LEN_ARG+(ch*4))    ; --> reset PCM len     ' 16    |
-            LD      (PCM_LEN+(ch*8)), HL        ;                       ' 16    | 32 (97)
+            LD      (PCM_LEN+(ch*8)), HL        ;                       ' 16    | 32 (129)
 
             LD      HL, ACCESS                  ; protect arg access    ' 10    |
-            RES     ACCESS_PCM_ARG, (HL)        ; done access PCM args  ' 15    | 25 (121)
+            RES     ACCESS_PCM_ARG, (HL)        ; done access PCM args  ' 15    | 25 (154)
 
-            XOR     A                           ; --> reset PCM addr H  ' 4     | 17 (139)
-            LD      (PCM_ADDR+(ch*8)+0), A      ;                       ' 13    |
-
-.done                                           ;                       ' 143
+.done                                           ;                       ' 154
             EI                                  ; enable ints           ' 4     | (147)
             CALL    sampleOutputNoIntSafeFunc
 

@@ -572,14 +572,6 @@ wait34_func                             ;                           ' 17
             RET                         ; done                      ' 10    | (34)
 
 
-; wait37_func
-; -----------
-
-wait37_func                             ;                           ' 17
-            wait10                       ;                          ' 10    |
-            RET                         ; done                      ' 10    | (37)
-
-
 ; wait46_func
 ; -----------
 
@@ -588,33 +580,3 @@ wait46_func                             ;                           ' 17
             RET                         ; done                      ' 10    | (46)
 
 
-; wait50_func
-; -----------
-
-wait50_func                             ;                           ' 17
-            wait23                      ;                           ' 23    |
-            RET                         ; done                      ' 10    | (50)
-
-
-; wait54_func
-; -----------
-
-wait54_func                             ;                           ' 17
-            CALL    wait27_func         ;                           ' 27    |
-            RET                         ; done                      ' 10    | (54)
-
-
-; wait73_func
-; -----------
-
-wait73_func                             ;                           ' 17
-            CALL    wait46_func         ;                           ' 46    |
-            RET                         ; done                      ' 10    | (73)
-
-
-; wait81_func
-; -----------
-
-wait81_func                             ;                           ' 17
-            CALL    wait54_func         ;                           ' 54    |
-            RET                         ; done                      ' 10    | (81)

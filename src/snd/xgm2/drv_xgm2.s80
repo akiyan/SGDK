@@ -24,6 +24,8 @@
 ; For instance if PCM playback rate is set to 13.3 Khz, then you can play PCM at full rate (13.3 Khz) or half rate (13.3 / 2 = 6.65 Khz)
 ; This feature allows to limit ROM usage for samples which don't need high playback rate.
 ; PCM can be 8bit RAW or packed (4 bits a sample), also they can be looped from a loop point (64 bytes aligned).
+; An SFX can also start on a 64 bytes boundary: its address argument (address / 256) carries address b6-b7 in b14-b15,
+; which are free as samples sit below 4 MB (the bank register gets b15-b21).
 ; A packed sample is a run of codes: each byte names a pair of samples in the 512-byte codebook that opens the 32 KB bank
 ; holding it (first samples at bank offset $000 + code, second ones at $100 + code); the codes skip that codebook.
 ;
@@ -333,7 +335,7 @@ STACK               EQU     $100            ; stack pointer just above vars ($10
 
 
 ; cannot use forward reference
-PCM_ADDR_ARG        EQU     SID_TABLE+$1F4  ; base PCM SFX sample address / 256
+PCM_ADDR_ARG        EQU     SID_TABLE+$1F4  ; base PCM SFX sample address / 256 (b14-b15 = address b6-b7)
 PCM_LEN_ARG         EQU     SID_TABLE+$1F6  ; base PCM SFX sample len / 64
 PCM0_ADDR_ARG       EQU     SID_TABLE+$1F4  ; PCM0 SFX sample address / 256
 PCM0_LEN_ARG        EQU     SID_TABLE+$1F6  ; PCM0 SFX sample len / 64
