@@ -89,8 +89,18 @@ public class XGM
 
             // does we have a sample ?
             if ((addr != 0xFFFF) && (naddr != 0xFFFF))
+            {
                 // add sample (id 0 is reserved for stop operation)
-                samples.add(new XGMSample(s + 1, data, 0x0104 + (addr << 8), (naddr - addr) << 8));
+                final XGMSample sample = new XGMSample(s + 1, data, 0x0104 + (addr << 8), (naddr - addr) << 8);
+
+                // the file stores signed samples (the driver's format) while samples are kept unsigned in memory, as
+                // they come from a VGM (getPCMDataArray() signs them on output): unsign them back, or loading an
+                // XGM2 / XGC file and writing it again (rescomp's XGM2 resource from a .xgm) flips every sample's sign
+                for (int i = 0; i < sample.data.length; i++)
+                    sample.data[i] += 0x80;
+
+                samples.add(sample);
+            }
         }
 
         // calculate music data offset (0x0104 + sample data block size)
